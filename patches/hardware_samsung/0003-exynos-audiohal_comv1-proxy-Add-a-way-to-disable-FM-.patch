@@ -1,0 +1,50 @@
+From 49051fe8c90af21d5a0fb10203f91be4dbed0946 Mon Sep 17 00:00:00 2001
+From: Flopster101 <nahuelgomez329@gmail.com>
+Date: Wed, 24 Jun 2026 18:32:58 -0300
+Subject: [PATCH 1/4] exynos: audiohal_comv1: proxy: Add a way to disable FM
+ backdoor mixer
+
+In some platforms (e.g. s5e8825), the FM Tuner capture path is routed
+through a backdoor mixer control (in that case "ABOX BD_SRCCOM6_A") that
+is set to a WDMA by the VDSP firmware. This causes duplicated FM output
+when the software render path is active, as the FM Tuner capture stream
+is also routed to the headphones through the WDMA, and the OS cannot
+easily control the volume of this backdoor path.
+
+To avoid this, it's possible to break the backdoor mixer control after
+the FM Tuner capture stream is opened, so that audio flows only through
+the software render path.
+
+Because the backdoor mixer control may be platform-specific, it needs
+to be defined in audio_pcm.h.
+
+Example:
+
+    #define FM_TUNER_BACKDOOR_MIXER         "ABOX BD_SRCCOM6_A"
+
+Change-Id: I3e094f82da96e91984d6fcc9ad8050f9c0c094c0
+Signed-off-by: Flopster101 <nahuelgomez329@gmail.com>
+---
+ libaudio/audiohal_comv1/proxy/audio_proxy.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/libaudio/audiohal_comv1/proxy/audio_proxy.c b/libaudio/audiohal_comv1/proxy/audio_proxy.c
+index deec226d..7ab238ab 100644
+--- a/libaudio/audiohal_comv1/proxy/audio_proxy.c
++++ b/libaudio/audiohal_comv1/proxy/audio_proxy.c
+@@ -4397,6 +4397,12 @@ int proxy_open_capture_stream(void *proxy_stream, int32_t min_size_frames, void
+         apstream->dma_pcm = NULL;
+         apstream->compress = NULL;
+ 
++        /* Break backdoor to avoid duplicated FM output */
++#ifdef FM_TUNER_BACKDOOR_MIXER
++        if (apstream->stream_type == ASTREAM_CAPTURE_FM_TUNER)
++            proxy_set_mixer_value_string(aproxy, FM_TUNER_BACKDOOR_MIXER, "None");
++#endif
++
+         if (apstream->stream_type == ASTREAM_CAPTURE_MMAP) {
+             unsigned int offset1 = 0;
+             unsigned int frames1 = 0;
+-- 
+2.55.0
+
