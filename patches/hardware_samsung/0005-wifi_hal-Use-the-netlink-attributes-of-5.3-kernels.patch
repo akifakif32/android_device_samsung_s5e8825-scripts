@@ -1,0 +1,33 @@
+From 71b02729ada6d735dc8d3b14e45a1f7d8d457342 Mon Sep 17 00:00:00 2001
+From: akifakif32 <mhmtkfdrn@gmail.com>
+Date: Fri, 25 Dec 2026 08:58:51 +0300
+Subject: [PATCH] wifi_hal: Use the netlink attributes of 5.3+ kernels
+
+The 5.10 driver numbers its vendor attributes from 1 and rejects the old
+layout. The country code command failed, so a 5 GHz hotspot could not
+start; low latency mode and RSSI monitoring were affected as well.
+The Android.mk had this switch, the Blueprint lost it.
+
+Assisted-by: LLM
+---
+ Android.bp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/Android.bp b/Android.bp
+index 1d63d33..b307a7c 100755
+--- a/Android.bp
++++ b/Android.bp
+@@ -26,6 +26,9 @@ cc_library_static {
+         "external/wpa_supplicant_8/src/drivers",
+     ],
+ 
+-    cflags: ["-Wno-unused-parameter"],
++    cflags: [
++        "-DSLSI_WIFI_HAL_NL_ATTR_CONFIG",
++        "-Wno-unused-parameter",
++    ],
+     header_libs: ["liblog_headers"],
+ }
+-- 
+2.48.1
+

@@ -9,6 +9,14 @@ if ! grep -q "FM_TUNER_BACKDOOR_MIXER" "hardware/samsung_slsi-linaro/exynos/liba
   )
 fi
 
+if ! grep -q "SLSI_WIFI_HAL_NL_ATTR_CONFIG" "hardware/samsung_slsi/scsc_wifibt/wifi_hal/Android.bp"; then
+  echo "Applying Samsung Wi-Fi HAL patch..."
+  (
+    cd "hardware/samsung_slsi/scsc_wifibt/wifi_hal"
+    git am -3 "$SCRIPTS_ROOT/patches/hardware_samsung/0005-wifi_hal-Use-the-netlink-attributes-of-5.3-kernels.patch"
+  )
+fi
+
 PATCH_DIR="vendor/infinity-x-general-patches"
 
 apply_patch() {
