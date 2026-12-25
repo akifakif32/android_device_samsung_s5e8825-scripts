@@ -42,6 +42,8 @@ apply_patch "frameworks/base" "../../$PATCH_DIR/frameworks/base/0003-SystemUI-Ap
 apply_patch "frameworks/base" "../../$PATCH_DIR/frameworks/base/0004-SystemUI-Pause-the-falsing-proximity-sensor-during-a.patch"
 apply_patch "frameworks/base" "../../$PATCH_DIR/frameworks/base/0005-SystemUI-Keep-the-scrims-black-in-the-doze-states.patch"
 apply_patch "frameworks/base" "../../$PATCH_DIR/frameworks/base/0006-wm-Clear-the-expanded-shade-state-during-an-unlock-t.patch"
+apply_patch "frameworks/base" "../../$PATCH_DIR/frameworks/base/0007-DisplayRefreshRateHelper-Read-Infinity-as-the-highes.patch"
+apply_patch "frameworks/base" "../../$PATCH_DIR/frameworks/base/0008-DisplayModeDirector-Watch-the-global-battery-saver-r.patch"
 apply_patch "packages/apps/DeviceDiagnostics" "../../../$PATCH_DIR/packages/apps/DeviceDiagnostics/0001-DeviceDiagnostics-Don-t-call-the-storage-lifetime-ba.patch"
 apply_patch "packages/apps/Dialer" "../../../$PATCH_DIR/packages/apps/Dialer/0001-InCallUI-Don-t-read-credential-encrypted-preferences.patch"
 apply_patch "packages/apps/Launcher3" "../../../$PATCH_DIR/packages/apps/Launcher3/0001-quickstep-Let-Clear-all-work-for-recent-tasks-withou.patch"
