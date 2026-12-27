@@ -1,0 +1,86 @@
+From f28c38e9b9891f311665124a7d457608c27e5cd8 Mon Sep 17 00:00:00 2001
+From: akifakif32 <mhmtkfdrn@gmail.com>
+Date: Sun, 27 Dec 2026 06:20:47 +0300
+Subject: [PATCH] RIL: Don't listen to the other SIM during an IMS call
+
+With two SIMs the modem keeps leaving a VoLTE call to listen to the other
+one, and about 40% of the voice packets are lost. One UI blocks that with an
+OEM command when the call starts and allows it again when the call ends.
+
+Assisted-by: LLM
+---
+ .../com/android/internal/telephony/RIL.java   | 39 +++++++++++++++++++
+ 1 file changed, 39 insertions(+)
+
+diff --git a/src/java/com/android/internal/telephony/RIL.java b/src/java/com/android/internal/telephony/RIL.java
+index ca586ed..bf7662d 100644
+--- a/src/java/com/android/internal/telephony/RIL.java
++++ b/src/java/com/android/internal/telephony/RIL.java
+@@ -48,6 +48,7 @@ import android.os.Handler;
+ import android.os.HwBinder;
+ import android.os.IBinder;
+ import android.os.Message;
++import android.os.Parcel;
+ import android.os.PowerManager;
+ import android.os.PowerManager.WakeLock;
+ import android.os.RemoteException;
+@@ -224,6 +225,13 @@ public class RIL extends BaseCommands implements CommandsInterface {
+ 
+     final Integer mPhoneId;
+ 
++    // Samsung's extension of the radio HAL
++    private static final String SEH_RADIO_BRIDGE =
++            "vendor.samsung.hardware.radio.bridge.ISehRadioBridge";
++    private static final int SEH_SEND_REQUEST_RAW = 2;
++    // null: unknown, the modem keeps the last value when this process restarts
++    private Boolean mAvoidTuneAway = null;
++
+     private static final String PROPERTY_IS_VONR_ENABLED = "persist.radio.is_vonr_enabled_";
+ 
+     public static final int MIN_SERVICE_IDX = HAL_SERVICE_RADIO;
+@@ -4898,11 +4906,42 @@ public class RIL extends BaseCommands implements CommandsInterface {
+         });
+     }
+ 
++    /**
++     * Samsung's radio has no IRadioIms. During a call the modem has to be told with an OEM command
++     * not to listen to the other SIM, or the voice breaks up.
++     */
++    private void updateTuneAway(List<ImsCallInfo> imsCallInfo) {
++        // A Wi-Fi call doesn't use the modem, leave the other SIM reachable.
++        boolean avoid = imsCallInfo.stream().anyMatch(info -> info.getCallState().isAlive()
++                && info.getCallRadioTech() != AccessNetworkType.IWLAN);
++        if (Boolean.valueOf(avoid).equals(mAvoidTuneAway)) return;
++
++        IBinder bridge = ServiceManager.getService(SEH_RADIO_BRIDGE + "/slot" + (mPhoneId + 1));
++        if (bridge == null) return;
++
++        Parcel data = Parcel.obtain(bridge);
++        try {
++            data.writeInterfaceToken(SEH_RADIO_BRIDGE);
++            data.writeInt(0 /* serial */);
++            data.writeByteArray(new byte[] {0x02, 0x7e, 0x00, 0x05, (byte) (avoid ? 1 : 0)});
++            data.writeInt(0);
++            bridge.transact(SEH_SEND_REQUEST_RAW, data, null, IBinder.FLAG_ONEWAY);
++            mAvoidTuneAway = avoid;
++            riljLog("updateTuneAway: avoid=" + avoid);
++        } catch (RemoteException e) {
++            riljLoge("updateTuneAway: " + e);
++        } finally {
++            data.recycle();
++        }
++    }
++
+     /**
+      * {@inheritDoc}
+      */
+     @Override
+     public void updateImsCallStatus(@NonNull List<ImsCallInfo> imsCallInfo, Message result) {
++        updateTuneAway(imsCallInfo);
++
+         RadioImsProxy imsProxy = getRadioServiceProxy(RadioImsProxy.class);
+         if (!canMakeRequest("updateImsCallStatus", imsProxy, result, RADIO_HAL_VERSION_2_0)) {
+             return;
+-- 
+2.48.1
+
