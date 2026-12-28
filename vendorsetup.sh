@@ -9,6 +9,14 @@ if ! grep -q "FM_TUNER_BACKDOOR_MIXER" "hardware/samsung_slsi-linaro/exynos/liba
   )
 fi
 
+if ! grep -q "case DEVICE_CALL_FWD" "hardware/samsung_slsi-linaro/exynos/libaudio/audiohal_comv1/common_audiohal/audio_hw.c"; then
+  echo "Applying Samsung call screen audio patch..."
+  (
+    cd "hardware/samsung_slsi-linaro/exynos"
+    git am -3 "$SCRIPTS_ROOT/patches/hardware_samsung/0006-audiohal_comv1-Let-an-app-take-over-the-sound-of-a-c.patch"
+  )
+fi
+
 if ! grep -q "SLSI_WIFI_HAL_NL_ATTR_CONFIG" "hardware/samsung_slsi/scsc_wifibt/wifi_hal/Android.bp"; then
   echo "Applying Samsung Wi-Fi HAL patch..."
   (

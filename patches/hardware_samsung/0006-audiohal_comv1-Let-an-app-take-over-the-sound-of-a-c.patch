@@ -1,0 +1,213 @@
+From 153b8191f9c2fbc1130a3b7e3ba5f84551005782 Mon Sep 17 00:00:00 2001
+From: akifakif32 <mhmtkfdrn@gmail.com>
+Date: Mon, 28 Dec 2026 22:19:12 +0300
+Subject: [PATCH] audiohal_comv1: Let an app take over the sound of a call
+
+Android's call screen mode was unknown to the HAL and stopped the call's audio.
+Treat it as the call it is, on the DSP's call forwarding path: the caller and the
+app hear each other, the microphone and the earpiece are not connected.
+
+What the app plays comes as in-call music. Its DMA is in the paths of ordinary
+calls too, so there is no need to stop and start the call around it.
+
+On its way to the caller the app's voice goes through the call's voice enhancement. The one
+for the handset's two microphones suppressed parts of it, use the headset's. A loud voice
+overdrove it, lower it by 18 dB.
+
+Assisted-by: LLM
+---
+ .../audiohal_comv1/common_audiohal/audio_hw.c | 69 ++++++++++++-------
+ .../odm_specific/audio_odm_definition.h       |  6 ++
+ libaudio/audiohal_comv1/proxy/audio_proxy.c   | 10 +++
+ 3 files changed, 62 insertions(+), 23 deletions(-)
+
+diff --git a/libaudio/audiohal_comv1/common_audiohal/audio_hw.c b/libaudio/audiohal_comv1/common_audiohal/audio_hw.c
+index 3fa11db..22afab8 100644
+--- a/libaudio/audiohal_comv1/common_audiohal/audio_hw.c
++++ b/libaudio/audiohal_comv1/common_audiohal/audio_hw.c
+@@ -226,6 +226,15 @@ static void adjust_out_volume(struct audio_stream_out *stream, const void* buffe
+     return;
+ }
+ 
++/* What an app plays is loud enough to overdrive the voice enhancement of a call: -18 dB */
++static void adjust_call_screen_volume(const void *buffer, size_t bytes)
++{
++    int16_t *pcm = (int16_t *)buffer;
++
++    for (size_t i = 0; i < bytes / sizeof(int16_t); i++)
++        pcm[i] /= 8;
++}
++
+ /******************************************************************************/
+ /**                                                                          **/
+ /** The Local Functions for checking type of device                          **/
+@@ -365,6 +374,10 @@ static audio_usage adev_get_ausage_for_call(struct audio_device *adev)
+     audio_usage ausage = AUSAGE_NONE;
+ 
+     if (adev->voice) {
++        /* An app takes the call's sound, the path is the same for every kind of call */
++        if (adev->voice->call_forwarding)
++            return AUSAGE_CALL_FORWARDING_PRIMARY;
++
+         /* Check If Special Call Usage or Normal Call Usage */
+         if (adev->voice->tty_mode != TTY_MODE_OFF) {
+             ausage = AUSAGE_TTY;
+@@ -553,6 +566,9 @@ device_type get_indevice_id_from_outdevice(struct audio_device *adev, device_typ
+                 else
+                     in = DEVICE_HEADPHONE_MIC;
+                 break;
++            case DEVICE_CALL_FWD:
++                in = DEVICE_MAIN_MIC; // The name of the path, no microphone is connected on it
++                break;
+             case DEVICE_NONE:
+                 in = DEVICE_NONE;
+                 break;
+@@ -937,7 +953,8 @@ void update_call_stream(struct stream_out *out, audio_devices_t current_devices,
+     list_for_each_safe(node, auxi, &adev->playback_list) {
+         out_node = node_to_item(node, struct playback_stream, list_node);
+         if (out_node && out_node->out &&
+-            (out_node->out->common.stream_type == ASTREAM_PLAYBACK_PRIMARY) &&
++            (out_node->out->common.stream_type == ASTREAM_PLAYBACK_PRIMARY ||
++             out_node->out->common.stream_type == ASTREAM_PLAYBACK_INCALL_MUSIC) &&
+             out_node->out->common.stream_status != STATUS_STANDBY) {
+             lock[out_node->out->common.stream_type] = &out_node->out->common.lock;
+             if (lock[out_node->out->common.stream_type]) {
+@@ -1816,7 +1833,10 @@ static int out_set_parameters(struct audio_stream *stream, const char *kvpairs)
+          * AudioFlinger informs Audio path is this device.
+          * AudioHAL has to decide to do actual routing or not.
+          */
+-        if (requested_devices != AUDIO_DEVICE_NONE) {
++        if (out->common.stream_type == ASTREAM_PLAYBACK_INCALL_MUSIC) {
++            /* Every path of a call takes this stream in already, there is nothing to route */
++            ALOGV("%s-%s: no routing needed", stream_table[out->common.stream_type], __func__);
++        } else if (requested_devices != AUDIO_DEVICE_NONE) {
+             ALOGI("%s-%s: requested to change route from %s to %s",
+                   stream_table[out->common.stream_type], __func__,
+                   device_table[get_device_id(adev, current_devices)],
+@@ -1869,14 +1889,6 @@ static int out_set_parameters(struct audio_stream *stream, const char *kvpairs)
+                         || (!isCPCallMode(adev) && is_active_usage_CPCall(adev->proxy))
+                         || (isAPCallMode(adev) && adev->active_input && (adev->active_input->common.stream_status > STATUS_STANDBY)))
+                         out->force = CALL_DRIVE;
+-
+-                    // update incall-music if routing is request for incall-music stream
+-                    if (out->common.stream_type == ASTREAM_PLAYBACK_INCALL_MUSIC && isCPCallMode(adev) &&
+-                        requested_devices != AUDIO_DEVICE_NONE) {
+-                        adev->incallmusic_on = true;
+-                        ALOGD("%s-%s: enable Incall Music = %d", stream_table[out->common.stream_type],
+-                                                                 __func__, adev->incallmusic_on);
+-                    }
+                 } else {
+                     adev->current_devices = requested_devices;
+                     ALOGI("%s-%s: adev->current_devices = %d", stream_table[out->common.stream_type], __func__, adev->current_devices);
+@@ -2189,25 +2201,20 @@ static ssize_t out_write(struct audio_stream_out *stream, const void* buffer, si
+     //ALOGVV("%s-%s: enter", stream_table[out->common.stream_type], __func__);
+ 
+     pthread_mutex_lock(&out->common.lock);
++    if (out->common.stream_type == ASTREAM_PLAYBACK_INCALL_MUSIC && !isCPCallMode(adev)) {
++        /* The call is over and so is its path: the DMA doesn't run, writing would block until it times out */
++        pthread_mutex_unlock(&out->common.lock);
++        usleep(bytes * 1000000 / audio_stream_out_frame_size(stream) / out->common.requested_sample_rate);
++        return bytes;
++    }
++
+     if (out->common.stream_status == STATUS_STANDBY) {
+         out->common.stream_status = STATUS_READY;
+         ALOGI("%s-%s: transited to Ready", stream_table[out->common.stream_type], __func__);
+ 
+         // Have to route Audio Path before open PCM Device
+         pthread_mutex_lock(&adev->lock);
+-        if (out->common.stream_type == ASTREAM_PLAYBACK_INCALL_MUSIC && isCPCallMode(adev)) {
+-            ALOGI("%s-%s: try to route incall-music call path", stream_table[out->common.stream_type], __func__);
+-            /* Incall-music should be enabled before routing call path, to get proper call path,
+-                 incase if standby is called and re-started */
+-            adev->incallmusic_on = true;
+-            voice_set_call_active(adev->voice, false);
+-            proxy_stop_voice_call(adev->proxy);
+-            adev_set_route((void *)out, AUSAGE_PLAYBACK, ROUTE, CALL_DRIVE);
+-            proxy_start_voice_call(adev->proxy);
+-            voice_set_call_active(adev->voice, true);
+-            ALOGI("%s-%s: *** Started CP Voice Call in Incall Music ***",
+-                   stream_table[out->common.stream_type], __func__);
+-        } else if (!adev->is_playback_path_routed) {
++        if (!adev->is_playback_path_routed) {
+             ALOGI("%s-%s: try to route for playback", stream_table[out->common.stream_type], __func__);
+ #ifdef SUPPORT_BTA2DP_OFFLOAD
+             if ((out->common.requested_devices & AUDIO_DEVICE_OUT_ALL_A2DP) &&
+@@ -2285,6 +2292,9 @@ static ssize_t out_write(struct audio_stream_out *stream, const void* buffer, si
+                     out->vol_left, out->vol_right);
+             }
+ 
++            if (out->common.stream_type == ASTREAM_PLAYBACK_INCALL_MUSIC && adev->voice && adev->voice->call_forwarding)
++                adjust_call_screen_volume(buffer, bytes);
++
+             wrote = proxy_write_playback_buffer((void *)(out->common.proxy_stream), (void *)buffer, (int)bytes);
+             if (wrote >= 0) {
+                 if (out->common.stream_status == STATUS_IDLE) {
+@@ -3533,6 +3543,19 @@ static int adev_set_mode(struct audio_hw_device *dev, audio_mode_t mode)
+ 
+     pthread_mutex_lock(&adev->lock);
+ 
++    /*
++     * Call screen: the call goes on, but its sound is between the caller and an app. Android asks to route the
++     * primary output again after every mode change, the path is changed there.
++     */
++    if (adev->voice) {
++        adev->voice->call_forwarding = (mode == AUDIO_MODE_CALL_SCREEN);
++        /* The handset's two-microphone enhancement suppresses parts of the app's voice, the headset's doesn't */
++        proxy_set_call_path_param(CALL_PATH_NONE, RX_DEVICE,
++                                  adev->voice->call_forwarding ? CALL_PARAM_DEVICE_HEADSET : CALL_PARAM_DEVICE_HANDSET);
++    }
++    if (mode == AUDIO_MODE_CALL_SCREEN)
++        mode = AUDIO_MODE_IN_CALL;
++
+     /* Add code to keep mode 2 during realcall state, prevent call mute issue */
+     if (adev->voice) {
+         if ((mode == AUDIO_MODE_IN_COMMUNICATION) && isCPCallMode(adev) && adev->voice->realcall) {
+diff --git a/libaudio/audiohal_comv1/odm_specific/audio_odm_definition.h b/libaudio/audiohal_comv1/odm_specific/audio_odm_definition.h
+index e3818fe..e9d8d09 100644
+--- a/libaudio/audiohal_comv1/odm_specific/audio_odm_definition.h
++++ b/libaudio/audiohal_comv1/odm_specific/audio_odm_definition.h
+@@ -44,6 +44,12 @@ typedef enum {
+     CALL_PATH_SET,
+ } call_path_state;
+ 
++/* Values of RX_DEVICE, the tuning of the voice enhancement */
++typedef enum {
++    CALL_PARAM_DEVICE_HANDSET = 0,
++    CALL_PARAM_DEVICE_HEADSET = 2,
++} call_param_device;
++
+ // VoIP App Info, WeChat: 0, QQ: 1, Skype: 2, Line: 3, Google Duo: 4
+ #define AUDIO_PARAMETER_VOIP_APP_INFO "voip_app_state"
+ #define VOIP_GAME_MODE_INFO           5
+diff --git a/libaudio/audiohal_comv1/proxy/audio_proxy.c b/libaudio/audiohal_comv1/proxy/audio_proxy.c
+index 077b360..f5c07c0 100644
+--- a/libaudio/audiohal_comv1/proxy/audio_proxy.c
++++ b/libaudio/audiohal_comv1/proxy/audio_proxy.c
+@@ -420,6 +420,10 @@ static int get_pcm_device_number(void *proxy, void *proxy_stream)
+             case ASTREAM_PLAYBACK_AUX_DIGITAL:
+                 pcm_device_number = AUX_PLAYBACK_DEVICE;
+                 break;
++
++            case ASTREAM_PLAYBACK_INCALL_MUSIC:
++                pcm_device_number = VOIP_RX_PLAYBACK_DEVICE;
++                break;
+ #ifdef SUPPORT_USB_OFFLOAD
+             case ASTREAM_PLAYBACK_DIRECT:
+                 pcm_device_number = DIRECT_PLAYBACK_DEVICE;
+@@ -3188,6 +3192,12 @@ void *proxy_create_playback_stream(void *proxy, int type, void *config, char *ad
+             }
+ 
+             break;
++
++        case ASTREAM_PLAYBACK_INCALL_MUSIC:
++            apstream->sound_card = VOIP_RX_PLAYBACK_CARD;
++            apstream->sound_device = get_pcm_device_number(aproxy, apstream);
++            apstream->pcmconfig = pcm_config_voip_rx_playback;
++            break;
+ #ifdef SUPPORT_USB_OFFLOAD
+         case ASTREAM_PLAYBACK_DIRECT:
+             apstream->sound_card = DIRECT_PLAYBACK_CARD;
+-- 
+2.48.1
+
