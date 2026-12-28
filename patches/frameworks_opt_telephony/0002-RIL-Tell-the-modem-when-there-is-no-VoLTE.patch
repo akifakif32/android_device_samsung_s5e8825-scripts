@@ -1,0 +1,175 @@
+From 8c1d5f3ede0c3b0c74bc66582b37616031d690ba Mon Sep 17 00:00:00 2001
+From: akifakif32 <mhmtkfdrn@gmail.com>
+Date: Tue, 29 Dec 2026 01:40:56 +0300
+Subject: [PATCH] RIL: Tell the modem when there is no VoLTE
+
+5G SA has no voice without IMS. Samsung's modem leaves it by itself, but only
+when it is told that there is no VoLTE. Nobody told it, so a phone with VoLTE
+turned off, or with an IMS that can't register, stayed there and got no calls.
+
+Assisted-by: LLM
+---
+ .../com/android/internal/telephony/RIL.java   | 99 +++++++++++++++++++
+ 1 file changed, 99 insertions(+)
+
+diff --git a/src/java/com/android/internal/telephony/RIL.java b/src/java/com/android/internal/telephony/RIL.java
+index bf7662d..eb1c1b0 100644
+--- a/src/java/com/android/internal/telephony/RIL.java
++++ b/src/java/com/android/internal/telephony/RIL.java
+@@ -29,6 +29,7 @@ import static com.android.internal.telephony.RILConstants.*;
+ 
+ import android.annotation.NonNull;
+ import android.annotation.Nullable;
++import android.app.AlarmManager;
+ import android.compat.annotation.UnsupportedAppUsage;
+ import android.content.Context;
+ import android.content.pm.PackageManager;
+@@ -90,6 +91,7 @@ import android.telephony.ims.stub.ImsRegistrationImplBase;
+ import android.text.TextUtils;
+ import android.util.SparseArray;
+ 
++import com.android.ims.ImsManager;
+ import com.android.internal.annotations.VisibleForTesting;
+ import com.android.internal.telephony.cdma.CdmaSmsBroadcastConfigInfo;
+ import com.android.internal.telephony.emergency.EmergencyConstants;
+@@ -238,6 +240,15 @@ public class RIL extends BaseCommands implements CommandsInterface {
+ 
+     public static final int MAX_SERVICE_IDX = HAL_SERVICE_IMS;
+ 
++    // What the modem knows about VoLTE, null when it was never told since the radio is on
++    private Boolean mVolteState = null;
++    private static final int IMS_TIMEOUT_MS = 30 * 1000;
++    private static final int SA_RETRY_MS = 60 * 60 * 1000;
++    private final AlarmManager.OnAlarmListener mImsVoiceTimeout = this::onImsVoiceTimeout;
++    private boolean mImsVoice = false;
++    private long mSaReturnTimeMs = -SA_RETRY_MS;
++    private long mSaRetryTimeMs = 0;
++
+     @NonNull private final FeatureFlags mFeatureFlags;
+ 
+     /**
+@@ -1993,6 +2004,12 @@ public class RIL extends BaseCommands implements CommandsInterface {
+             return;
+         }
+ 
++        if (on) {
++            mVolteState = null;
++            mSaRetryTimeMs = 0;
++            startImsVoiceTimer(IMS_TIMEOUT_MS);
++        }
++
+         RILRequest rr = obtainRequest(RIL_REQUEST_RADIO_POWER, result, mRILDefaultWorkSource);
+ 
+         if (RILJ_LOGD) {
+@@ -3062,6 +3079,9 @@ public class RIL extends BaseCommands implements CommandsInterface {
+     @Override
+     public void setVoNrEnabled(boolean enabled, Message result, WorkSource workSource) {
+         setVoNrEnabled(enabled);
++        // The settings of the SIM are loaded
++        updateVolteState(mImsVoice);
++
+         RadioVoiceProxy voiceProxy = getRadioServiceProxy(RadioVoiceProxy.class);
+         // Send null result so errors aren't sent in canMakeRequest
+         if (!canMakeRequest("setVoNrEnabled", voiceProxy, null, RADIO_HAL_VERSION_2_0)) {
+@@ -4612,12 +4632,88 @@ public class RIL extends BaseCommands implements CommandsInterface {
+         });
+     }
+ 
++    /**
++     * 5G SA has no voice without IMS. Samsung's modem leaves it by itself, but only when it is told
++     * that there is no VoLTE. Otherwise it stays, and nobody can call the phone.
++     */
++    private void updateVolteState(boolean imsVoice) {
++        boolean enabled = ImsManager.getInstance(mContext, mPhoneId)
++                .isEnhanced4gLteModeSettingEnabledByUser();
++        mImsVoice = imsVoice && enabled;
++        if (!enabled) {
++            setVolteState(false);
++        } else if (!imsVoice) {
++            startImsVoiceTimer(IMS_TIMEOUT_MS);
++        } else if (SystemClock.elapsedRealtime() < mSaRetryTimeMs) {
++            startImsVoiceTimer(mSaRetryTimeMs - SystemClock.elapsedRealtime());
++        } else {
++            setVolteState(true);
++        }
++    }
++
++    private void startImsVoiceTimer(long timeoutMs) {
++        mContext.getSystemService(AlarmManager.class).setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP,
++                SystemClock.elapsedRealtime() + timeoutMs, "RIL.imsVoice", mImsVoiceTimeout,
++                mRilHandler);
++    }
++
++    private void onImsVoiceTimeout() {
++        if (mImsVoice) {
++            updateVolteState(true);
++            return;
++        }
++        // The timer starts again when the radio is turned on and when a SIM is loaded
++        if (getRadioState() != TelephonyManager.RADIO_POWER_ON
++                || !SubscriptionManager.isValidSubscriptionId(
++                        SubscriptionManager.getSubscriptionId(mPhoneId))) {
++            return;
++        }
++        // Lost right after the return to SA: IMS works on LTE only, don't go back and forth
++        long now = SystemClock.elapsedRealtime();
++        if (Boolean.TRUE.equals(mVolteState) && now - mSaReturnTimeMs < 2 * IMS_TIMEOUT_MS) {
++            mSaRetryTimeMs = now + SA_RETRY_MS;
++        }
++        setVolteState(false);
++    }
++
++    private void setVolteState(boolean available) {
++        if (Boolean.valueOf(available).equals(mVolteState)) return;
++        if (!available && Boolean.TRUE.equals(mAvoidTuneAway)) {
++            // Don't move a call to another network, look again later
++            startImsVoiceTimer(IMS_TIMEOUT_MS);
++            return;
++        }
++
++        IBinder bridge = ServiceManager.getService(SEH_RADIO_BRIDGE + "/slot" + (mPhoneId + 1));
++        if (bridge == null) return;
++
++        Parcel data = Parcel.obtain(bridge);
++        try {
++            data.writeInterfaceToken(SEH_RADIO_BRIDGE);
++            data.writeInt(0 /* serial */);
++            data.writeByteArray(new byte[] {0x02, (byte) 0x81, 0x00, 0x05,
++                    (byte) (available ? 1 : 0)});
++            data.writeInt(0);
++            bridge.transact(SEH_SEND_REQUEST_RAW, data, null, IBinder.FLAG_ONEWAY);
++            if (available && mVolteState != null) mSaReturnTimeMs = SystemClock.elapsedRealtime();
++            mVolteState = available;
++            riljLog("setVolteState: " + available);
++        } catch (RemoteException e) {
++            riljLoge("setVolteState: " + e);
++        } finally {
++            data.recycle();
++        }
++    }
++
+     @Override
+     public void updateImsRegistrationInfo(
+             @RegistrationManager.ImsRegistrationState int state,
+             @ImsRegistrationImplBase.ImsRegistrationTech int imsRadioTech,
+             @RegistrationManager.SuggestedAction int suggestedAction,
+             int capabilities, Message result) {
++        updateVolteState(state == RegistrationManager.REGISTRATION_STATE_REGISTERED
++                && (capabilities & IMS_MMTEL_CAPABILITY_VOICE) != 0);
++
+         RadioImsProxy imsProxy = getRadioServiceProxy(RadioImsProxy.class);
+         if (!canMakeRequest("updateImsRegistrationInfo", imsProxy, result, RADIO_HAL_VERSION_2_0)) {
+             return;
+@@ -4650,6 +4746,9 @@ public class RIL extends BaseCommands implements CommandsInterface {
+             @ImsRegistrationImplBase.ImsRegistrationTech int imsRadioTech,
+             @RegistrationManager.SuggestedAction int suggestedAction,
+             int capabilities, int throttlingTimeSec, Message result) {
++        updateVolteState(state == RegistrationManager.REGISTRATION_STATE_REGISTERED
++                && (capabilities & IMS_MMTEL_CAPABILITY_VOICE) != 0);
++
+         RadioImsProxy imsProxy = getRadioServiceProxy(RadioImsProxy.class);
+         if (!canMakeRequest("updateImsRegistrationInfo", imsProxy, result, RADIO_HAL_VERSION_2_3)) {
+             return;
+-- 
+2.48.1
+
