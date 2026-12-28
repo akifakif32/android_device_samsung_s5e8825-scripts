@@ -58,6 +58,7 @@ apply_patch "frameworks/base" "../../$PATCH_DIR/frameworks/base/0011-boot-Compil
 apply_patch "frameworks/base" "../../$PATCH_DIR/frameworks/base/0012-wm-Remove-the-back-preview-picture-when-SystemUI-die.patch"
 apply_patch "frameworks/base" "../../$PATCH_DIR/frameworks/base/0013-PowerManagerService-Send-the-interaction-boost-on-to.patch"
 apply_patch "frameworks/base" "../../$PATCH_DIR/frameworks/base/0014-SystemUI-Open-the-shade-for-swipes-that-begin-just-b.patch"
+apply_patch "frameworks/base" "../../$PATCH_DIR/frameworks/base/0015-SystemUI-Remove-the-blur-together-with-the-dim-when-.patch"
 apply_patch "frameworks/opt/telephony" "$SCRIPTS_ROOT/patches/frameworks_opt_telephony/0001-RIL-Don-t-listen-to-the-other-SIM-during-an-IMS-call.patch"
 apply_patch "packages/apps/DeviceDiagnostics" "../../../$PATCH_DIR/packages/apps/DeviceDiagnostics/0001-DeviceDiagnostics-Don-t-call-the-storage-lifetime-ba.patch"
 apply_patch "packages/apps/Dialer" "../../../$PATCH_DIR/packages/apps/Dialer/0001-InCallUI-Don-t-read-credential-encrypted-preferences.patch"
