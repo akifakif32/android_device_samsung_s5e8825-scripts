@@ -1,0 +1,30 @@
+From cbfe7cf84ff74c7deb91e134f893fcac82fd532e Mon Sep 17 00:00:00 2001
+From: akifakif32 <mhmtkfdrn@gmail.com>
+Date: Tue, 29 Dec 2026 16:14:33 +0300
+Subject: [PATCH] aidl: fingerprint: Wait longer for the finger light
+
+With the screen off, the panel needs about 200 ms to wake up and light the finger.
+The first image was taken before that and was too dark.
+
+Assisted-by: LLM
+---
+ aidl/fingerprint/Session.cpp | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/aidl/fingerprint/Session.cpp b/aidl/fingerprint/Session.cpp
+index d272205..b70e839 100644
+--- a/aidl/fingerprint/Session.cpp
++++ b/aidl/fingerprint/Session.cpp
+@@ -31,7 +31,8 @@ namespace fingerprint {
+ 
+ namespace {
+ 
+-constexpr int kMaskBrightnessTimeoutMs = 100;
++// With the screen off, the panel needs about 200 ms to wake up and light the finger.
++constexpr int kMaskBrightnessTimeoutMs = 500;
+ 
+ bool isMaskBrightnessOn(int fd) {
+     char buf[16] = {};
+-- 
+2.48.1
+

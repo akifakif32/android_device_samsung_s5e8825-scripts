@@ -1,0 +1,164 @@
+From 410265628e29724d5fe395d273bf104e0e91e612 Mon Sep 17 00:00:00 2001
+From: akifakif32 <mhmtkfdrn@gmail.com>
+Date: Tue, 29 Dec 2026 16:14:32 +0300
+Subject: [PATCH] SystemUI: Only dim the panel while a finger is on the sensor
+
+The panel stays at full fingerprint brightness as long as the dim layer is shown.
+The lock screen always showed it, so the screen flashed when locking with AOD on,
+and AOD never did, so the sensor got no light there. Dim for the brightness of AOD
+too, or its clock lights up together with the finger.
+
+Assisted-by: LLM
+---
+ .../biometrics/UdfpsControllerOverlay.kt      | 10 +++--
+ .../systemui/biometrics/UdfpsHelper.kt        | 42 ++-----------------
+ 2 files changed, 11 insertions(+), 41 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsControllerOverlay.kt b/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsControllerOverlay.kt
+index 4a8e375..c03e701 100644
+--- a/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsControllerOverlay.kt
++++ b/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsControllerOverlay.kt
+@@ -153,6 +153,10 @@ constructor(
+         null
+     }
+ 
++    // Outside of enrollment, the dim layer is only needed while a finger is on the sensor.
++    private val dimOnTouchOnly =
++        requestReason != REASON_ENROLL_FIND_SENSOR && requestReason != REASON_ENROLL_ENROLLING
++
+     private var isDimLayerAdded = false
+ 
+     private fun addDimLayer() {
+@@ -170,9 +174,9 @@ constructor(
+         }
+     }
+ 
+-    /** App prompts must only request global HBM while illuminating the sensor. */
++    /** Only request global HBM while illuminating the sensor, except during enrollment. */
+     fun setIlluminationRequested(requested: Boolean) {
+-        if (requestReason == REASON_AUTH_BP) {
++        if (dimOnTouchOnly) {
+             if (requested) {
+                 addDimLayer()
+             } else {
+@@ -446,7 +450,7 @@ constructor(
+ 
+     private fun addViewNowOrLater(view: View, animation: UdfpsAnimationViewController<*>?) {
+         // On GHBM devices, presenting this layer also enables panel HBM.
+-        if (requestReason != REASON_AUTH_BP) {
++        if (!dimOnTouchOnly) {
+             addDimLayer()
+         }
+         addViewRunnable =
+diff --git a/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsHelper.kt b/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsHelper.kt
+index 8e6f1a1..3be8b59 100644
+--- a/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsHelper.kt
++++ b/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsHelper.kt
+@@ -16,12 +16,10 @@
+ 
+ package com.android.systemui.biometrics
+ 
+-import android.animation.ValueAnimator
+ import android.annotation.UiThread
+ import android.content.Context
+ import android.graphics.Color
+ import android.graphics.PixelFormat
+-import android.hardware.biometrics.BiometricRequestConstants.REASON_AUTH_KEYGUARD
+ import android.hardware.biometrics.BiometricRequestConstants.RequestReason
+ import android.hardware.display.DisplayManager
+ import android.util.Log
+@@ -57,10 +55,11 @@ class UdfpsHelper(
+     }
+ ) {
+     private val displayManager = context.getSystemService(DisplayManager::class.java)!!
+-    private val isKeyguard = requestReason == REASON_AUTH_KEYGUARD
+ 
++    // The brightness setting stays the same in AOD, so use what the display is really set to.
+     private val currentBrightness: Float get() =
+-        displayManager.getBrightness(Display.DEFAULT_DISPLAY)
++        displayManager.getDisplay(Display.DEFAULT_DISPLAY)?.brightnessInfo?.adjustedBrightness
++            ?: displayManager.getBrightness(Display.DEFAULT_DISPLAY)
+     private val minBrightness: Float = context.resources
+         .getFloat(com.android.internal.R.dimen.config_screenBrightnessSettingMinimumFloat)
+     private val maxBrightness: Float = context.resources
+@@ -93,16 +92,6 @@ class UdfpsHelper(
+ 
+     private var isDimLayerAdded = false
+ 
+-    private val alphaAnimator = ValueAnimator().apply {
+-        duration = 800L
+-        addUpdateListener { animator ->
+-            dimLayoutParams.alpha = animator.animatedValue as Float
+-            if (view.isAttachedToWindow) {
+-                windowManager.updateViewLayout(view, dimLayoutParams)
+-            }
+-        }
+-    }
+-
+     private val displayListener = object : DisplayManager.DisplayListener {
+         override fun onDisplayAdded(displayId: Int) {}
+ 
+@@ -143,8 +132,6 @@ class UdfpsHelper(
+         ).div(255.0f)
+     }
+ 
+-    // The current function does not account for Doze state where the brightness can go lower
+-    // than what is set on config_screenBrightnessSettingMinimumFloat.
+     // While it's possible to operate with floats, the dimming array was made by referencing
+     // brightness_alpha_lut array from the kernel. This provides a comparable array.
+     private fun brightnessToAlpha() {
+@@ -156,8 +143,6 @@ class UdfpsHelper(
+ 
+         Log.i(TAG, "Adjusted Brightness: $adjustedBrightness, Alpha: $targetAlpha")
+ 
+-        alphaAnimator.cancel()
+-        alphaAnimator.setFloatValues(dimLayoutParams.alpha, targetAlpha)
+         // Keep the black view opaque: view and window alpha multiply during composition.
+         dimLayoutParams.alpha = targetAlpha
+     }
+@@ -174,7 +159,6 @@ class UdfpsHelper(
+     }
+ 
+     fun removeDimLayer() {
+-        alphaAnimator.cancel()
+         if (!isDimLayerAdded) return
+         isDimLayerAdded = false
+         displayManager.unregisterDisplayListener(displayListener)
+@@ -185,16 +169,10 @@ class UdfpsHelper(
+         view.repeatWhenAttached {
+             repeatOnLifecycle(Lifecycle.State.CREATED) {
+                 listenForBrightnessMirror(this)
+-
+-                if (isKeyguard) {
+-                    listenForShadeTouchability(this)
+-                }
+             }
+         }
+ 
+-        if (!isKeyguard) {
+-            view.isVisible = true
+-        }
++        view.isVisible = true
+     }
+ 
+     private suspend fun listenForBrightnessMirror(scope: CoroutineScope): Job {
+@@ -204,16 +182,4 @@ class UdfpsHelper(
+             }
+         }
+     }
+-
+-    private suspend fun listenForShadeTouchability(scope: CoroutineScope): Job {
+-        return scope.launch {
+-            shadeInteractor.isShadeTouchable.collect {
+-                view.isVisible = it
+-                if (view.isVisible) {
+-                    brightnessToAlpha()
+-                    alphaAnimator.start()
+-                }
+-            }
+-        }
+-    }
+ }
+-- 
+2.48.1
+
