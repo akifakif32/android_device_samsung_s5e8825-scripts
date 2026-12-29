@@ -1,0 +1,81 @@
+From 6fd78cb5708a9cca8c4c1e7901e4412638053216 Mon Sep 17 00:00:00 2001
+From: akifakif32 <mhmtkfdrn@gmail.com>
+Date: Tue, 29 Dec 2026 19:20:33 +0300
+Subject: [PATCH] sensors: Start the thread of a sensor once it is constructed
+
+run() is virtual. A thread started in the constructor could still enter the one of
+the base class, which then sent finger events without a pause and froze the phone.
+
+Assisted-by: LLM
+---
+ sensors/Sensor.cpp      | 13 +++++++++++--
+ sensors/Sensor.h        |  2 ++
+ sensors/SensorsSubHal.h |  1 +
+ 3 files changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/sensors/Sensor.cpp b/sensors/Sensor.cpp
+index 3dbbdc7..46b276f 100644
+--- a/sensors/Sensor.cpp
++++ b/sensors/Sensor.cpp
+@@ -78,6 +78,11 @@ Sensor::Sensor(int32_t sensorHandle, ISensorsEventCallback* callback)
+     mSensorInfo.fifoMaxEventCount = 0;
+     mSensorInfo.requiredPermission = "";
+     mSensorInfo.flags = 0;
++}
++
++// Must not be called from a constructor: run() is virtual, so a thread started before the derived
++// class is constructed can enter Sensor::run() instead of the derived run().
++void Sensor::start() {
+     mRunThread = std::thread(startThread, this);
+ }
+ 
+@@ -90,7 +95,9 @@ Sensor::~Sensor() {
+         mIsEnabled = false;
+         mWaitCV.notify_all();
+     }
+-    mRunThread.join();
++    if (mRunThread.joinable()) {
++        mRunThread.join();
++    }
+ }
+ 
+ const SensorInfo& Sensor::getSensorInfo() const {
+@@ -231,7 +238,9 @@ SysfsPollingOneShotSensor::SysfsPollingOneShotSensor(
+ 
+     int rc;
+ 
+-    rc = pipe(mWaitPipeFd);
++    // Non-blocking: interruptPoll() runs with mRunMutex held, and run() needs that lock to drain the
++    // pipe, so a full pipe must never block the writer.
++    rc = pipe2(mWaitPipeFd, O_NONBLOCK | O_CLOEXEC);
+     if (rc < 0) {
+         mWaitPipeFd[0] = -1;
+         mWaitPipeFd[1] = -1;
+diff --git a/sensors/Sensor.h b/sensors/Sensor.h
+index f080cb4..ee4c541 100644
+--- a/sensors/Sensor.h
++++ b/sensors/Sensor.h
+@@ -51,6 +51,8 @@ class Sensor {
+     Sensor(int32_t sensorHandle, ISensorsEventCallback* callback);
+     virtual ~Sensor();
+ 
++    void start();
++
+     const SensorInfo& getSensorInfo() const;
+     virtual void batch(int32_t samplingPeriodNs);
+     virtual void activate(bool enable);
+diff --git a/sensors/SensorsSubHal.h b/sensors/SensorsSubHal.h
+index 7ac9ac2..5bbcdb1 100644
+--- a/sensors/SensorsSubHal.h
++++ b/sensors/SensorsSubHal.h
+@@ -75,6 +75,7 @@ class SensorsSubHal : public ISensorsSubHal, public ISensorsEventCallback {
+         std::shared_ptr<SensorType> sensor =
+                 std::make_shared<SensorType>(mNextHandle++ /* sensorHandle */, this /* callback */);
+         mSensors[sensor->getSensorInfo().sensorHandle] = sensor;
++        sensor->start();
+     }
+ 
+     std::map<int32_t, std::shared_ptr<Sensor>> mSensors;
+-- 
+2.48.1
+

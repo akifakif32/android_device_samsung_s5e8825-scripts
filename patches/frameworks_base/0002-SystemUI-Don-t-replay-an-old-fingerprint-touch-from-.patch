@@ -1,0 +1,50 @@
+From cb764f3009195c51b838414e4ac05c249d69fad6 Mon Sep 17 00:00:00 2001
+From: akifakif32 <mhmtkfdrn@gmail.com>
+Date: Tue, 29 Dec 2026 19:20:33 +0300
+Subject: [PATCH] SystemUI: Don't replay an old fingerprint touch from AOD
+
+With the display already on in AOD, the touch of a finger was kept until the next time
+the display turned on, and the finger light came back without a finger.
+
+Assisted-by: LLM
+---
+ .../com/android/systemui/doze/DozeTriggers.java    | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/doze/DozeTriggers.java b/packages/SystemUI/src/com/android/systemui/doze/DozeTriggers.java
+index a3137ad..c419d04 100644
+--- a/packages/SystemUI/src/com/android/systemui/doze/DozeTriggers.java
++++ b/packages/SystemUI/src/com/android/systemui/doze/DozeTriggers.java
+@@ -74,6 +74,7 @@ public class DozeTriggers implements DozeMachine.Part {
+ 
+     private static final String TAG = "DozeTriggers";
+     private static final boolean DEBUG = DozeService.DEBUG;
++    private static final long AOD_INTERRUPT_MAX_AGE_MS = 1000;
+ 
+     /** adb shell am broadcast -a com.android.systemui.doze.pulse com.android.systemui */
+     private static final String PULSE_ACTION = "com.android.systemui.doze.pulse";
+@@ -351,10 +352,19 @@ public class DozeTriggers implements DozeMachine.Part {
+                         mDozeLog.d("updfsLongPress - setting aodInterruptRunnable to run when "
+                                 + "the display is on");
+                         // Since the gesture won't be received by the UDFPS view, we need to
+-                        // manually inject an event once the display is ON
+-                        mAodInterruptRunnable = () ->
++                        // manually inject an event once the display is ON. With the display already
++                        // ON the view does receive it, and the event would wait for the next ON.
++                        if (!mAuthController.isUdfpsFingerDown()) {
++                            final long touchTime = SystemClock.elapsedRealtime();
++                            mAodInterruptRunnable = () -> {
++                                if (SystemClock.elapsedRealtime() - touchTime
++                                        > AOD_INTERRUPT_MAX_AGE_MS) {
++                                    return; // The finger may be gone by now
++                                }
+                                 mAuthController.onAodInterrupt((int) screenX, (int) screenY,
+                                         rawValues[3] /* major */, rawValues[4] /* minor */);
++                            };
++                        }
+                     } else {
+                         mDozeLog.d("udfpsLongPress - Not sending aodInterrupt. "
+                                 + "Unsupported doze state.");
+-- 
+2.48.1
+
