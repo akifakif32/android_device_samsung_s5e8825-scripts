@@ -1,0 +1,73 @@
+From 242ece1052db4f62fd41ac8138811962f823c9e5 Mon Sep 17 00:00:00 2001
+From: akifakif32 <mhmtkfdrn@gmail.com>
+Date: Wed, 30 Dec 2026 22:35:41 +0300
+Subject: [PATCH] ServiceStateTracker: Report NR as the voice network in 5G SA
+
+NR SA has no CS domain, and Samsung's modem reports no voice registration
+there. With Wi-Fi calling on, the phone then showed "No service" instead of
+the carrier name, and it dropped the network time at every switch to SA. Take
+the voice registration from PS when the network supports voice over NR.
+
+Assisted-by: LLM
+---
+ .../telephony/ServiceStateTracker.java        | 37 +++++++++++++++++++
+ 1 file changed, 37 insertions(+)
+
+diff --git a/src/java/com/android/internal/telephony/ServiceStateTracker.java b/src/java/com/android/internal/telephony/ServiceStateTracker.java
+index be7a642..a112168 100644
+--- a/src/java/com/android/internal/telephony/ServiceStateTracker.java
++++ b/src/java/com/android/internal/telephony/ServiceStateTracker.java
+@@ -1698,6 +1698,7 @@ public class ServiceStateTracker extends Handler {
+         if (mPollingContext[0] == 0) {
+             mNewSS.setEmergencyOnly(mEmergencyOnly);
+             combinePsRegistrationStates(mNewSS);
++            useNrPsRegistrationForVoice(mNewSS);
+             updateOperatorNameForServiceState(mNewSS);
+             updateRoamingState();
+             pollStateDone();
+@@ -1813,6 +1814,42 @@ public class ServiceStateTracker extends Handler {
+         }
+     }
+ 
++    /**
++     * NR SA has no CS domain, voice goes over the PS registration. Samsung's modem reports the CS
++     * registration as searching on an unknown RAT there, although voice over NR works. Take the
++     * voice registration from PS then.
++     *
++     * @param serviceState The service state with the polled registration states.
++     */
++    private static void useNrPsRegistrationForVoice(ServiceState serviceState) {
++        NetworkRegistrationInfo csRegState = serviceState.getNetworkRegistrationInfo(
++                NetworkRegistrationInfo.DOMAIN_CS, AccessNetworkConstants.TRANSPORT_TYPE_WWAN);
++        NetworkRegistrationInfo psRegState = serviceState.getNetworkRegistrationInfo(
++                NetworkRegistrationInfo.DOMAIN_PS, AccessNetworkConstants.TRANSPORT_TYPE_WWAN);
++        if (csRegState == null || csRegState.isNetworkRegistered()
++                || psRegState == null || !psRegState.isNetworkRegistered()
++                || psRegState.getAccessNetworkTechnology() != TelephonyManager.NETWORK_TYPE_NR) {
++            return;
++        }
++        DataSpecificRegistrationInfo dataInfo = psRegState.getDataSpecificInfo();
++        if (dataInfo == null || dataInfo.getVopsSupportInfo() == null
++                || !dataInfo.getVopsSupportInfo().isVopsSupported()) {
++            return;
++        }
++
++        serviceState.addNetworkRegistrationInfo(new NetworkRegistrationInfo.Builder(csRegState)
++                .setRegistrationState(psRegState.getNetworkRegistrationState())
++                .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_NR)
++                .setEmergencyOnly(false)
++                .setAvailableServices(List.of(NetworkRegistrationInfo.SERVICE_TYPE_VOICE,
++                        NetworkRegistrationInfo.SERVICE_TYPE_SMS,
++                        NetworkRegistrationInfo.SERVICE_TYPE_VIDEO))
++                .setCellIdentity(psRegState.getCellIdentity())
++                .setRegisteredPlmn(psRegState.getRegisteredPlmn())
++                .build());
++        serviceState.setVoiceRegState(ServiceState.STATE_IN_SERVICE);
++    }
++
+     protected void handlePollStateResultMessage(int what, AsyncResult ar) {
+         int[] ints;
+         switch (what) {
+-- 
+2.48.1
+

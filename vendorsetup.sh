@@ -71,6 +71,7 @@ apply_patch "frameworks/base" "$SCRIPTS_ROOT/patches/frameworks_base/0001-System
 apply_patch "frameworks/base" "$SCRIPTS_ROOT/patches/frameworks_base/0002-SystemUI-Don-t-replay-an-old-fingerprint-touch-from-.patch"
 apply_patch "frameworks/opt/telephony" "$SCRIPTS_ROOT/patches/frameworks_opt_telephony/0001-RIL-Don-t-listen-to-the-other-SIM-during-an-IMS-call.patch"
 apply_patch "frameworks/opt/telephony" "$SCRIPTS_ROOT/patches/frameworks_opt_telephony/0002-RIL-Tell-the-modem-when-there-is-no-VoLTE.patch"
+apply_patch "frameworks/opt/telephony" "$SCRIPTS_ROOT/patches/frameworks_opt_telephony/0003-ServiceStateTracker-Report-NR-as-the-voice-network-i.patch"
 apply_patch "hardware/samsung" "$SCRIPTS_ROOT/patches/hardware_samsung/0007-aidl-fingerprint-Wait-longer-for-the-finger-light.patch"
 apply_patch "hardware/samsung" "$SCRIPTS_ROOT/patches/hardware_samsung/0008-sensors-Start-the-thread-of-a-sensor-once-it-is-cons.patch"
 apply_patch "packages/apps/DeviceDiagnostics" "../../../$PATCH_DIR/packages/apps/DeviceDiagnostics/0001-DeviceDiagnostics-Don-t-call-the-storage-lifetime-ba.patch"
